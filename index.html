@@ -1,0 +1,224 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ShadowRoute Ultimate</title>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+<script src="https://cdn.tailwindcss.com"></script>
+<script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+<link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css"/>
+<script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+
+<style>
+body { font-family: Inter, sans-serif; }
+#map { height: 300px; border-radius: 20px; }
+.glass {
+ backdrop-filter: blur(20px);
+ background: rgba(255,255,255,0.05);
+ border: 1px solid rgba(255,255,255,0.1);
+}
+</style>
+</head>
+
+<body class="bg-gradient-to-br from-black via-gray-900 to-black text-white min-h-screen flex items-center justify-center p-6">
+<div id="root"></div>
+
+<script type="text/babel">
+
+const { useState, useEffect, useRef } = React;
+
+/* ------------------ UTILITIES ------------------ */
+
+function toRad(d){ return d*Math.PI/180 }
+function toDeg(r){ return r*180/Math.PI }
+
+function bearing(lat1, lon1, lat2, lon2){
+ const y=Math.sin(toRad(lon2-lon1))*Math.cos(toRad(lat2))
+ const x=Math.cos(toRad(lat1))*Math.sin(toRad(lat2))-
+ Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lon2-lon1))
+ return (toDeg(Math.atan2(y,x))+360)%360
+}
+
+function solarPosition(lat,date){
+ const day=(date-new Date(date.getFullYear(),0,0))/86400000
+ const decl=23.45*Math.sin(toRad((360/365)*(day-81)))
+ const time=date.getHours()+date.getMinutes()/60
+ const ha=15*(time-12)
+
+ const altitude=toDeg(Math.asin(
+  Math.sin(toRad(lat))*Math.sin(toRad(decl))+
+  Math.cos(toRad(lat))*Math.cos(toRad(decl))*Math.cos(toRad(ha))
+ ))
+
+ const azimuth=toDeg(Math.atan2(
+  Math.sin(toRad(ha)),
+  Math.cos(toRad(ha))*Math.sin(toRad(lat))-Math.tan(toRad(decl))*Math.cos(toRad(lat))
+ ))
+
+ return { azimuth:(azimuth+360)%360, altitude }
+}
+
+async function searchCity(query){
+ if(!query) return []
+ const r=await fetch(`https://nominatim.openstreetmap.org/search?format=json&limit=5&q=${query}`)
+ return await r.json()
+}
+
+/* ------------------ TRANSLATIONS ------------------ */
+
+const translations = {
+ en:{title:"ShadowRoute Ultimate",from:"Departure city",to:"Destination city",duration:"Duration (hours)",run:"Analyze"},
+ ar:{title:"شادو روت المتقدم",from:"مدينة الانطلاق",to:"مدينة الوصول",duration:"مدة الرحلة (ساعات)",run:"تحليل"},
+ fr:{title:"ShadowRoute Avancé",from:"Ville de départ",to:"Ville d'arrivée",duration:"Durée (heures)",run:"Analyser"}
+}
+
+/* ------------------ APP ------------------ */
+
+function App(){
+
+ const [lang,setLang]=useState("en")
+ const [from,setFrom]=useState("")
+ const [to,setTo]=useState("")
+ const [duration,setDuration]=useState(3)
+ const [fromSuggestions,setFromSuggestions]=useState([])
+ const [toSuggestions,setToSuggestions]=useState([])
+ const [result,setResult]=useState("")
+ const mapRef=useRef(null)
+ const leafletMap=useRef(null)
+ const chartRef=useRef(null)
+
+ const t=translations[lang]
+
+ useEffect(()=>{
+  document.documentElement.dir = lang==="ar"?"rtl":"ltr"
+ },[lang])
+
+ useEffect(()=>{
+  leafletMap.current=L.map(mapRef.current).setView([30,0],2)
+  L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',{
+   attribution:'© OpenStreetMap'
+  }).addTo(leafletMap.current)
+ },[])
+
+ const handleSearch=async(type,value)=>{
+  if(type==="from"){
+   setFrom(value)
+   const res=await searchCity(value)
+   setFromSuggestions(res)
+  }else{
+   setTo(value)
+   const res=await searchCity(value)
+   setToSuggestions(res)
+  }
+ }
+
+ const analyze=async()=>{
+  if(!from||!to) return alert("Select cities")
+
+  const f=await searchCity(from)
+  const tC=await searchCity(to)
+  if(!f[0]||!tC[0]) return alert("City not found")
+
+  const lat1=parseFloat(f[0].lat)
+  const lon1=parseFloat(f[0].lon)
+  const lat2=parseFloat(tC[0].lat)
+  const lon2=parseFloat(tC[0].lon)
+
+  leafletMap.current.eachLayer(layer=>{
+   if(layer instanceof L.Marker || layer instanceof L.Polyline)
+    leafletMap.current.removeLayer(layer)
+  })
+
+  const line=L.polyline([[lat1,lon1],[lat2,lon2]],{color:'cyan'}).addTo(leafletMap.current)
+  leafletMap.current.fitBounds(line.getBounds())
+
+  const routeBearing=bearing(lat1,lon1,lat2,lon2)
+
+  const segments=40
+  let leftScore=0
+  let rightScore=0
+  const timeline=[]
+  const start=new Date()
+
+  for(let i=0;i<segments;i++){
+   const progress=i/segments
+   const lat=lat1+(lat2-lat1)*progress
+   const time=new Date(start.getTime()+(duration*60*60000)*progress)
+   const sun=solarPosition(lat,time)
+   const diff=(sun.azimuth-routeBearing+360)%360
+   const intensity=Math.max(0,90-sun.altitude)
+   timeline.push(intensity)
+
+   if(diff>20&&diff<160) leftScore+=intensity
+   else if(diff>200&&diff<340) rightScore+=intensity
+  }
+
+  setResult(leftScore<rightScore?"LEFT ⬅️":"RIGHT ➡️")
+
+  new Chart(chartRef.current,{
+   type:'line',
+   data:{
+    labels:timeline.map((_,i)=>i),
+    datasets:[{label:'Sun Exposure',data:timeline}]
+   }
+  })
+ }
+
+ return(
+  <div className="glass p-8 rounded-3xl w-full max-w-xl space-y-6 shadow-2xl">
+
+   <h1 className="text-3xl font-bold text-center">{t.title}</h1>
+
+   <select value={lang} onChange={e=>setLang(e.target.value)}
+    className="w-full p-2 rounded-xl text-black">
+    <option value="en">English</option>
+    <option value="ar">العربية</option>
+    <option value="fr">Français</option>
+   </select>
+
+   <input className="w-full p-3 rounded-xl text-black"
+    placeholder={t.from}
+    value={from}
+    onChange={e=>handleSearch("from",e.target.value)}
+   />
+
+   <input className="w-full p-3 rounded-xl text-black"
+    placeholder={t.to}
+    value={to}
+    onChange={e=>handleSearch("to",e.target.value)}
+   />
+
+   <input type="number"
+    className="w-full p-3 rounded-xl text-black"
+    placeholder={t.duration}
+    value={duration}
+    onChange={e=>setDuration(e.target.value)}
+   />
+
+   <button onClick={analyze}
+    className="w-full bg-indigo-600 p-3 rounded-xl font-bold hover:scale-105 transition">
+    {t.run}
+   </button>
+
+   <div id="map" ref={mapRef}></div>
+
+   <canvas ref={chartRef}></canvas>
+
+   <div className="text-center text-xl font-bold pt-4">
+    {result}
+   </div>
+
+  </div>
+ )
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App/>)
+
+</script>
+</body>
+</html>
